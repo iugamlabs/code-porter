@@ -116,6 +116,21 @@ uvx code-porter import ./exports/local-backup/manifest.json ~/code/imported
 
 ### 清理可重建垃圾目录
 
+迁移前建议按目录预览。扫描会递归发现传入目录下的项目，传入具体项目路径即可缩小范围。
+
+```bash
+uv run code-porter clean ~/code/my-app --sort size --no-interactive
+uv run code-porter clean ~/code/my-app --json
+uv run code-porter clean ~/code/my-app -p deps --apply
+```
+
+预览中的「保留」项在 JSON 中标为 `skipped`，`detail` 给出首个原因。`--yes` 也不会删除这些目录。
+JSON 的 `summary.pending_count` 和 `pending_bytes` 仅统计待处理项，原有总数与总大小包含保留项。
+Git 仓库内检查索引、HEAD 和忽略规则，node_modules 与 .next 还要求 package.json 和仓库内锁文件。
+非 Git 项目没有这些 Git 保护。两种项目均保留命中配置、数据库、嵌套仓库等规则的目录。
+删除前重新检查同一次调用的预览快照。单独运行下一条命令会重新扫描。
+请先关闭开发服务，核实依赖能够恢复，并备份未提交的独有数据。规则不能识别所有本地修改，逻辑大小也可能包含硬链接共享空间。
+
 ```bash
 # 默认 dry-run：列出 deps / cache / build 候选及体积
 uvx code-porter clean ~/code
