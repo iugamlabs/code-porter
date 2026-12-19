@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
+from rich.text import Text
 
 # Preserve the concrete questionary Question type through ESC binding helpers.
 _QuestionT = TypeVar("_QuestionT")
@@ -459,13 +460,16 @@ def _render_clean_targets(targets: list[CleanTarget], *, title: str = "Clean Can
     for item in targets:
         style = {"deps": "cyan", "cache": "blue", "build": "magenta"}.get(item.profile, "")
         profile = f"[{style}]{item.profile}[/{style}]" if style else item.profile
-        table.add_row(item.project_name, profile, item.name, item.size_human, item.path)
+        location = Text(item.path)
+        if item.status == "skipped":
+            location.append(f"\n保留 · {item.detail}", style="yellow")
+        table.add_row(Text(item.project_name), profile, Text(item.name), item.size_human, location)
     console.print(table)
 
 
 def _render_clean_profile_summary(targets: list[CleanTarget]) -> None:
     """Print per-profile reclaimable size summary."""
-    summary = summarize_targets(targets)
+    summary = summarize_targets([t for t in targets if t.status != "skipped"])
     by_profile = summary["by_profile"]
     assert isinstance(by_profile, dict)
     parts: list[str] = []
@@ -477,7 +481,7 @@ def _render_clean_profile_summary(targets: list[CleanTarget]) -> None:
     detail = ", ".join(parts) if parts else "nothing to clean"
     console.print(
         f"Found {summary['target_count']} cleanable dir(s), "
-        f"reclaimable [green]{summary['total_human']}[/green]: {detail}",
+        f"logical size [green]{summary['total_human']}[/green]: {detail}",
         highlight=False,
     )
 
@@ -529,7 +533,7 @@ def _prompt_clean_profiles(plan: CleanPlan) -> list[str] | None:
     import questionary
     from questionary import Choice, Style
 
-    summary = summarize_targets(plan.targets)
+    summary = summarize_targets([t for t in plan.targets if t.status != "skipped"])
     by_profile = summary["by_profile"]
     assert isinstance(by_profile, dict)
 
@@ -1018,7 +1022,7 @@ def clean(
 
     if not yes:
         if interactive:
-            confirmed = _prompt_confirm_clean(selected_plan.targets)
+            confirmed = _prompt_confirm_clean([t for t in selected_plan.targets if t.status == "pending"])
             if confirmed is None or not confirmed:
                 console.print("Cancelled.")
                 raise typer.Exit(code=1)

@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .clean_guard import audit
 from .junk import contextual_junk_profile
 from .scanner import ScanOptions, discover_projects
 
@@ -85,10 +86,12 @@ class CleanTarget:
     size_bytes: int
     status: str = "pending"  # pending | deleted | failed | skipped
     detail: str = ""
+    snapshot: bytes = field(default=b"", repr=False, compare=False)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize this target for JSON output."""
         data = asdict(self)
+        data.pop("snapshot")
         data["size_human"] = format_size(self.size_bytes)
         return data
 
@@ -213,22 +216,6 @@ def profile_label_names(profile: str) -> list[str]:
     return names
 
 
-def directory_size(path: Path) -> int:
-    """Sum file sizes under a directory; ignore unreadable entries."""
-    total = 0
-    try:
-        for current_path, _dir_names, file_names in path.walk(top_down=True):
-            for file_name in file_names:
-                file_path = current_path / file_name
-                try:
-                    total += file_path.stat().st_size
-                except OSError:
-                    continue
-    except OSError:
-        return total
-    return total
-
-
 def list_project_roots(roots: list[Path], options: ScanOptions) -> list[tuple[Path, str]]:
     """Discover project roots without running full export inspection."""
     project_roots: dict[Path, str] = {}
@@ -301,7 +288,7 @@ def _discover_targets_in_project(project_path: Path, all_project_roots: set[Path
                 continue
             matched_names.append(name)
             target_path = current_path / name
-            size_bytes = directory_size(target_path)
+            size_bytes, reason, snapshot = audit(target_path)
             found.append(
                 CleanTarget(
                     project_name=project_path.name,
@@ -310,6 +297,9 @@ def _discover_targets_in_project(project_path: Path, all_project_roots: set[Path
                     name=name,
                     profile=profile,
                     size_bytes=size_bytes,
+                    status="skipped" if reason else "pending",
+                    detail=reason,
+                    snapshot=snapshot,
                 )
             )
 
@@ -336,6 +326,8 @@ def summarize_targets(targets: list[CleanTarget]) -> dict[str, object]:
         status_counts[item.status] = status_counts.get(item.status, 0) + 1
     return {
         "target_count": len(targets),
+        "pending_bytes": sum(t.size_bytes for t in targets if t.status == "pending"),
+        "pending_count": status_counts.get("pending", 0),
         "total_bytes": total_bytes,
         "total_human": format_size(total_bytes),
         "by_profile": {
@@ -360,7 +352,9 @@ def apply_clean_targets(
     total = len(targets)
     for index, target in enumerate(targets, start=1):
         path = Path(target.path)
-        if not path.exists():
+        if target.status != "pending":
+            pass
+        elif not path.exists():
             target.status = "skipped"
             target.detail = "path does not exist"
         elif not path.is_dir():
@@ -374,9 +368,14 @@ def apply_clean_targets(
             target.detail = "directory is not in any clean profile"
         else:
             try:
-                shutil.rmtree(path)
-                target.status = "deleted"
-                target.detail = f"removed {target.size_human}"
+                _, reason, snapshot = audit(path)
+                if reason or not target.snapshot or snapshot != target.snapshot:
+                    target.status = "skipped"
+                    target.detail = reason or "预览缺失或目录已变化"
+                else:
+                    shutil.rmtree(path)
+                    target.status = "deleted"
+                    target.detail = f"removed {target.size_human}"
             except OSError as error:
                 target.status = "failed"
                 target.detail = str(error) or error.__class__.__name__
