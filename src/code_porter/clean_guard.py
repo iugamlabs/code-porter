@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from .clean_usage import Link, Usage
+from .pnpm_files import PackageFiles
 
 DATA = (".db", ".db3", ".sqlite", ".sqlite3", ".mdf", ".ldf", ".sql", ".bak", ".dump",
         ".pfx", ".pem", ".key", ".p12", ".onnx", ".safetensors", ".kdbx", ".ipynb")
@@ -78,6 +79,7 @@ def audit(
     """统计逻辑大小，同时返回首个保留原因和仅在本次进程使用的元数据摘要。"""
     size = 0
     digest = hashlib.sha256()
+    packages = PackageFiles(path) if path.name == "node_modules" else None
     try:
         if path.resolve(strict=True) != path.absolute():
             return 0, "路径包含符号链接", b""
@@ -122,6 +124,8 @@ def audit(
                         or (path.name in {"bin", "build", "dist", "out", "target"}
                             and name.endswith((".tsx", ".jsx", ".cs", ".fs", ".vb", ".py", ".vue")))
                         or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode))):
+                    if not reason and packages and stat.S_ISREG(info.st_mode) and packages.matches(entry):
+                        continue
                     reason = reason or f"需核实文件 {entry.relative_to(path)}"
         return size, reason, digest.digest()
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
