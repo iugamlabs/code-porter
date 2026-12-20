@@ -115,6 +115,23 @@ uvx code-porter import ./exports/local-backup/manifest.json ~/code/imported
 ```
 
 ### 清理可重建垃圾目录
+
+#### 空间估算与进程保护
+
+表格大小和排序沿用逻辑字节数。勾选列表的 `alone` 是单独删除一项的估算；最终确认按整组选项重算，不能将单项目估算直接相加。
+JSON 的 `summary.pending_usage` 统计本次选择中仍待处理的项，`deleted_usage` 根据预览数据估算已成功删除的项。
+
+| 字段 | 含义 |
+| --- | --- |
+| `unique_bytes` | 按设备和 inode 去重后的已分配空间，包括目录和链接自身，不跟随符号链接 |
+| `retained_bytes` | 仍有硬链接留在选择范围外的占用，包括未选或被保护的目录 |
+| `reclaimable_bytes` | 预计释放的空间，只有最后一个链接也在选择内才计入 |
+| `logical_fallback` | 是否因平台缺少块统计而退回逻辑大小 |
+
+估算不能识别快照、写时复制或所有仍被打开的文件。预览和执行期间请勿并发修改项目。
+Linux 通过 `/proc` 检查当前可见进程的工作目录、可执行文件、文件描述符和内存映射。
+常见开发运行时在项目目录内运行时，保留该项目的候选；普通进程直接占用候选目录时保留该目录。删除前重新检查，原生缓存命令只检查缓存路径的直接占用。
+报告 `process_check` 为 `visible-linux-proc` 或 `unavailable`。权限、容器和 PID 命名空间会限制可见范围，其他平台不提供进程检测。
 #### 逐目录选择与包管理器清理
 
 ```bash
@@ -162,7 +179,7 @@ Git 仓库内检查索引、HEAD 和忽略规则，node_modules 与 .next 还要
 # 默认 dry-run：列出 deps / cache / build 候选及体积
 uvx code-porter clean ~/code
 
-# 按可回收体积从大到小排序
+# 按逻辑体积从大到小排序
 uvx code-porter clean ~/code --sort size
 uvx code-porter clean ~/code -S project
 
