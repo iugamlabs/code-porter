@@ -172,6 +172,7 @@ uv run code-porter clean ~/code/my-app -p deps --apply
 JSON 的 `summary.pending_count` 和 `pending_bytes` 仅统计待处理项，原有总数与总大小包含保留项。
 Git 仓库内检查索引、HEAD 和忽略规则，node_modules 与 .next 还要求 package.json 和仓库内锁文件。
 非 Git 项目没有这些 Git 保护。两种项目均保留命中配置、数据库、嵌套仓库等规则的目录。
+对 node_modules/.pnpm 中触发文件名保护的普通文件，使用安装锁和本机 pnpm v3、v10 或 v11 标准 store 索引（v11 仅限已识别的 SQLite 文件表格式）核对包名、版本、相对路径、大小与内容摘要。匹配的依赖原件可以放行；无法核实或本地修改过的命中文件仍会保留整个目录。仅在本机核查，不联网，也不覆盖 Git、进程等其他保护。
 删除前重新检查同一次调用的预览快照。单独运行下一条命令会重新扫描。
 请先关闭开发服务，核实依赖能够恢复，并备份未提交的独有数据。规则不能识别所有本地修改，逻辑大小也可能包含硬链接共享空间。
 
