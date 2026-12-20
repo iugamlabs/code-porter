@@ -115,6 +115,33 @@ uvx code-porter import ./exports/local-backup/manifest.json ~/code/imported
 ```
 
 ### 清理可重建垃圾目录
+#### 逐目录选择与包管理器清理
+
+```bash
+# 仅处理勾选的目录，默认没有勾选项。执行前仍会确认。
+uv run code-porter clean ~/code/my-app --pick --apply
+uv run code-porter clean ~/code/my-app --pick -p deps --apply
+
+# 下面只预览原生命令。路径参数是缓存根目录，不是项目目录。
+uv run code-porter clean "$(uv cache dir)" --native uv
+uv run code-porter clean "$(pnpm store path)" --native pnpm
+uv run code-porter clean ~/.local/share/NuGet/http-cache --native nuget-http
+uv run code-porter clean ~/code/my-app/.temp/nuget --native nuget-packages
+```
+
+普通扫描跳过归档、备份与已识别的包管理器内部目录。视频、设计稿、文档等会触发保留，第三方包自带样例也可能命中。
+`--native` 单独运行，不递归处理项目。先检查缓存标记和工具解析的位置，预览只列出命令，不能逐文件预判结果。
+确认路径后加 `--apply` 在终端交互执行，不支持 `--yes`。共享缓存可能影响其他项目，恢复依赖可能需要网络和私有源。
+
+| 选项 | 行为 |
+| --- | --- |
+| uv | `uv cache prune` 回收过期项，保留有效缓存 |
+| pnpm | `pnpm store prune` 回收未引用包，当前版本必须能解析到所给 store |
+| nuget-http | 清空 dotnet 默认的 NuGet HTTP 缓存 |
+| nuget-packages | **清空指定的整个 NuGet 包目录**。仅对子进程设置 NUGET_PACKAGES，要求标准包名/版本结构。请先备份不能重新获取的本地包 |
+
+工具缺失、缓存路径不匹配或原生命令失败时停止，不回退到直接删除。其他受保护的包管理器目录需要另行处理。
+
 
 迁移前建议按目录预览。扫描会递归发现传入目录下的项目，传入具体项目路径即可缩小范围。
 
