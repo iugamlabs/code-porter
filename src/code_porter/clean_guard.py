@@ -12,6 +12,33 @@ DATA = (".db", ".db3", ".sqlite", ".sqlite3", ".mdf", ".ldf", ".sql", ".bak", ".
 LOCKS = ("pnpm-lock.yaml", "yarn.lock", "package-lock.json", "bun.lock", "bun.lockb", "npm-shrinkwrap.json")
 
 
+# 普通 clean 不拆包，也不对归档子目录单独执行删除。显式传入深层路径同样检查祖先。
+ARCHIVES = {"artifacts", "archive", "archives", "backup", "backups", "migration-backup", "snapshots"}
+STORES = {"nuget", "pnpm-store", "uv-cache", "gomodcache", "npm", "_cacache", "yarn-cache"}
+WORK = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".wav", ".mp3", ".flac", ".psd", ".ai", ".fig",
+        ".blend", ".sketch", ".doc", ".docx", ".xlsx", ".xls", ".pptx", ".ppt", ".pdf", ".odt", ".csv")
+
+
+def protected_dir(path: Path) -> str:
+    name = path.name.lower().lstrip(".")
+    if name in ARCHIVES:
+        return "归档或备份目录"
+    if (name in STORES or (path / ".nupkg.metadata").is_file()
+            or (name == "packages" and (path / "repositories.config").is_file())
+            or (name == "uv" and (path / "CACHEDIR.TAG").is_file())
+            or (name.startswith("v") and name[1:].isdigit() and (path / "files").is_dir()
+                and ((path / "index.db").is_file() or (path / "index").is_dir()))):
+        return "包管理器缓存，请使用对应工具清理"
+    return ""
+
+
+def protected_parent(path: Path) -> str:
+    for parent in (path, *path.parents):
+        if reason := protected_dir(parent):
+            return f"{reason} · {parent}"
+    return ""
+
+
 def git_reason(root: Path, path: Path) -> str:
     # 清除外部仓库变量，防止在 Git 钩子里运行时检查到错误的索引。
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -49,6 +76,8 @@ def audit(path: Path) -> tuple[int, str, bytes]:
     try:
         if path.resolve(strict=True) != path.absolute():
             return 0, "路径包含符号链接", b""
+        if protection := protected_parent(path):
+            return 0, protection, b""
         root = next((p for p in path.parents if (p / ".git").exists()), None)
         # Git 检查失败仍统计目录大小，但绝不将其视为可删除。
         try:
@@ -59,6 +88,8 @@ def audit(path: Path) -> tuple[int, str, bytes]:
             reason = reason or "可能包含模型、本地数据或笔记本恢复点"
         # 不跟随目录内的软链接。遍历失败不能当作空目录，否则可能漏掉独有数据。
         for base, dirs, files in path.walk(on_error=propagate):
+            if base != path and (protected_dir(base) or ".nupkg.metadata" in files):
+                return size, f"包含受保护目录 {base}", b""
             if base.is_mount() or base.is_junction() or base.is_symlink():
                 return size, f"挂载点或链接 {base}", b""
             if ".git" in dirs or ".git" in files:
@@ -74,7 +105,7 @@ def audit(path: Path) -> tuple[int, str, bytes]:
                     continue
                 size += info.st_size
                 name = entry.name.lower()
-                if (name.startswith((".env", "appsettings")) or name.endswith(DATA)
+                if (name.startswith((".env", "appsettings")) or name.endswith(DATA + WORK)
                         or name in (".npmrc", "credentials.json", "secrets.json", "id_rsa")
                         or (path.name in {"bin", "build", "dist", "out", "target"}
                             and name.endswith((".tsx", ".jsx", ".cs", ".fs", ".vb", ".py", ".vue")))

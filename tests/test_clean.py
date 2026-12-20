@@ -172,7 +172,7 @@ def test_discover_nested_project_local_tool_caches(tmp_path: Path) -> None:
 
 
 def test_apply_nested_tool_caches_keeps_mixed_tmp_files(tmp_path: Path) -> None:
-    """Deleting nested tool caches must leave sibling files under .tmp intact."""
+    """Native tool stores and sibling files under .tmp must stay intact."""
     project = tmp_path / "app"
     project.mkdir()
     write_file(project / "pyproject.toml", "[project]\nname='app'\n")
@@ -187,11 +187,11 @@ def test_apply_nested_tool_caches_keeps_mixed_tmp_files(tmp_path: Path) -> None:
     deps_only = plan.filter_profiles(["deps"]).targets
     apply_clean_targets(deps_only)
 
-    assert not uv_cache.exists()
+    assert uv_cache.exists()
     assert xlsx.exists()
     assert script.exists()
     assert (project / ".tmp").is_dir()
-    assert all(item.status == "deleted" for item in deps_only)
+    assert all(item.status == "skipped" for item in deps_only)
 
 
 def test_discover_skips_nested_project_roots(tmp_path: Path) -> None:

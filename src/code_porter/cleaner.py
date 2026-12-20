@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .clean_guard import audit
+from .clean_guard import audit, protected_dir, protected_parent
 from .junk import contextual_junk_profile
 from .scanner import ScanOptions, discover_projects
 
@@ -262,6 +262,9 @@ def discover_clean_targets(
 def _discover_targets_in_project(project_path: Path, all_project_roots: set[Path]) -> list[CleanTarget]:
     """Find clean targets under one project, skipping nested project roots and .git."""
     found: list[CleanTarget] = []
+    # 扫描器也可能将缓存内的工程识别为独立项目，入口处再次限制范围。
+    if protected_parent(project_path):
+        return found
     try:
         walker = project_path.walk(top_down=True)
     except OSError:
@@ -285,6 +288,8 @@ def _discover_targets_in_project(project_path: Path, all_project_roots: set[Path
                 directory=current_path / name,
             )
             if profile is None:
+                if protected_dir(current_path / name):
+                    matched_names.append(name)
                 continue
             matched_names.append(name)
             target_path = current_path / name
