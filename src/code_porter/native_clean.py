@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .clean_process import activity
 from .clean_guard import ARCHIVES, git_reason, propagate
 
 TOOLS = ("uv", "pnpm", "nuget-http", "nuget-packages")
@@ -41,6 +42,8 @@ def native_clean(tool: str, path: Path, *, execute: bool = False) -> list[str]:
         raise ValueError("不能将主目录、文件系统根或仓库根用作缓存")
     root = next((p for p in path.parents if (p / ".git").exists()), None)
     if root and (reason := git_reason(root, path)):
+        raise ValueError(reason)
+    if reason := activity([path]).reason(path):
         raise ValueError(reason)
     env = os.environ.copy()
     if tool == "uv":
@@ -86,5 +89,7 @@ def native_clean(tool: str, path: Path, *, execute: bool = False) -> list[str]:
                     if (base.is_mount() or base.is_junction() or ".git" in dirs + files
                             or any((base / f).is_symlink() for f in files)):
                         raise ValueError(f"缓存包含挂载、链接或仓库 {base}")
+            if reason := activity([path]).reason(path):
+                raise ValueError(reason)
             subprocess.run([binary, *command[1:]], cwd=cwd, env=env, check=True)
     return command

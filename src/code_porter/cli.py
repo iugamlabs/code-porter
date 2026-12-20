@@ -27,6 +27,7 @@ from .cleaner import (
     profile_label_names,
     summarize_targets,
 )
+from .clean_usage import estimate
 from .models import PackagingStrategy, ProjectReport, ProjectType, SafetyReport
 from .scanner import check_local_roots_with_progress, default_scan_options, scan_local_roots_with_progress
 
@@ -479,9 +480,13 @@ def _render_clean_profile_summary(targets: list[CleanTarget]) -> None:
             continue
         parts.append(f"{profile}={data['count']} ({data['size_human']})")
     detail = ", ".join(parts) if parts else "nothing to clean"
+    usage = summary["pending_usage"]
+    assert isinstance(usage, dict)
     console.print(
         f"Found {summary['target_count']} cleanable dir(s), "
-        f"logical size [green]{summary['total_human']}[/green]: {detail}",
+        f"logical size {summary['total_human']}: {detail}\n"
+        f"Unique {format_size(usage['unique_bytes'])}, retained by other links {format_size(usage['retained_bytes'])}, "
+        f"estimated reclaimable [green]{format_size(usage['reclaimable_bytes'])}[/green]",
         highlight=False,
     )
 
@@ -517,10 +522,10 @@ def _render_clean_result(targets: list[CleanTarget]) -> None:
     deleted = [item for item in targets if item.status == "deleted"]
     failed = [item for item in targets if item.status == "failed"]
     skipped = [item for item in targets if item.status == "skipped"]
-    freed = sum(item.size_bytes for item in deleted)
+    freed = estimate(item.usage for item in deleted)["reclaimable_bytes"]
     console.print(
         f"Clean summary: deleted={len(deleted)}, failed={len(failed)}, skipped={len(skipped)}; "
-        f"freed [green]{format_size(freed)}[/green]",
+        f"estimated freed [green]{format_size(freed)}[/green]",
         highlight=False,
     )
 
@@ -584,7 +589,7 @@ def _prompt_confirm_clean(targets: list[CleanTarget]) -> bool | None:
     """
     import questionary
 
-    total = format_size(sum(item.size_bytes for item in targets))
+    total = format_size(estimate(item.usage for item in targets)["reclaimable_bytes"])
     result = _enable_escape_cancel(
         questionary.confirm(
             f"Permanently delete {len(targets)} directory(ies) (~{total})?",
@@ -859,7 +864,13 @@ def _pick_directories(targets: list[CleanTarget]) -> list[CleanTarget]:
     import questionary
 
     candidates = [t for t in targets if t.status == "pending"]
-    choices = [questionary.Choice(f"{t.size_human}  {t.path}", value=i) for i, t in enumerate(candidates)]
+    choices = [
+        questionary.Choice(
+            f"{t.size_human} logical / {format_size(estimate([t.usage])['reclaimable_bytes'])} alone  {t.path}",
+            value=i,
+        )
+        for i, t in enumerate(candidates)
+    ]
     if not choices:
         return []
     picked = _enable_escape_cancel(questionary.checkbox(
@@ -983,6 +994,7 @@ def clean(
     if sort_key is not None:
         plan = CleanPlan(
             projects=list(plan.projects),
+            process_check=plan.process_check,
             targets=sort_clean_targets(plan.targets, sort_key, reverse=reverse),
         )
 
@@ -999,6 +1011,8 @@ def clean(
 
     # Always preview the full inventory first (all profiles), unless pure JSON mode.
     if not as_json:
+        if plan.process_check == "unavailable":
+            console.print("Process detection unavailable. Close running projects before cleaning.", style="yellow")
         _render_clean_targets(plan.targets, title="Clean Candidates (all profiles)")
         _render_clean_profile_summary(plan.targets)
         console.print(

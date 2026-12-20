@@ -7,6 +7,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+from .clean_usage import Link, Usage
+
 DATA = (".db", ".db3", ".sqlite", ".sqlite3", ".mdf", ".ldf", ".sql", ".bak", ".dump",
         ".pfx", ".pem", ".key", ".p12", ".onnx", ".safetensors", ".kdbx", ".ipynb")
 LOCKS = ("pnpm-lock.yaml", "yarn.lock", "package-lock.json", "bun.lock", "bun.lockb", "npm-shrinkwrap.json")
@@ -69,7 +71,10 @@ def propagate(error: OSError) -> None:
     raise error
 
 
-def audit(path: Path) -> tuple[int, str, bytes]:
+def audit(
+    path: Path, *, usage: Usage | None = None, pool: dict[Link, Link] | None = None,
+    unlinked: dict[tuple[int, int], int] | None = None,
+) -> tuple[int, str, bytes]:
     """统计逻辑大小，同时返回首个保留原因和仅在本次进程使用的元数据摘要。"""
     size = 0
     digest = hashlib.sha256()
@@ -97,10 +102,17 @@ def audit(path: Path) -> tuple[int, str, bytes]:
             dirs.sort()
             for entry in [base, *(base / f for f in sorted(files))]:
                 info = entry.lstat()
-                # 不读取文件内容。名称、身份或时间变化均令旧预览失效。
+                # 删除同批另一个硬链接会改变 ctime。共享文件仍校验身份、大小、权限和修改时间，
+                # 复核时即使只剩最后一个链接，也沿用首次扫描时的比较方式。
+                removed = unlinked.get((info.st_dev, info.st_ino), 0) if unlinked else 0
+                links = info.st_nlink + removed
+                shared = not stat.S_ISDIR(info.st_mode) and links > 1
                 digest.update(os.fsencode(str(entry)))
+                # 仅补回本批已经成功删除的链接，外部新增或移除的链接仍会使预览失效。
                 digest.update(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
-                                   info.st_ctime_ns)).encode())
+                                   info.st_mode, links, None if shared else info.st_ctime_ns)).encode())
+                if usage is not None and pool is not None:
+                    usage.add(info, pool)
                 if entry == base:
                     continue
                 size += info.st_size

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import shutil
+from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from .clean_guard import audit, protected_dir, protected_parent
+from .clean_process import activity
+from .clean_usage import Link, Usage, estimate
 from .junk import contextual_junk_profile
 from .scanner import ScanOptions, discover_projects
 
@@ -86,12 +89,15 @@ class CleanTarget:
     size_bytes: int
     status: str = "pending"  # pending | deleted | failed | skipped
     detail: str = ""
+    usage: Usage = field(default_factory=Usage, repr=False, compare=False)
     snapshot: bytes = field(default=b"", repr=False, compare=False)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize this target for JSON output."""
-        data = asdict(self)
-        data.pop("snapshot")
+        # 避免 asdict 深拷贝大量共享文件记录，报告只包含统计值。
+        data = {f.name: getattr(self, f.name) for f in fields(self) if f.name not in {"snapshot", "usage"}}
+        if self.status in {"pending", "deleted"}:
+            data["standalone_reclaimable_bytes"] = estimate([self.usage])["reclaimable_bytes"]
         data["size_human"] = format_size(self.size_bytes)
         return data
 
@@ -107,12 +113,14 @@ class CleanPlan:
 
     projects: list[str] = field(default_factory=list)
     targets: list[CleanTarget] = field(default_factory=list)
+    process_check: str = "unavailable"
 
     def filter_profiles(self, profiles: Iterable[str]) -> "CleanPlan":
         """Return a new plan containing only targets in the given profiles."""
         wanted = normalize_profiles(profiles)
         return CleanPlan(
             projects=list(self.projects),
+            process_check=self.process_check,
             targets=[item for item in self.targets if item.profile in wanted],
         )
 
@@ -120,6 +128,7 @@ class CleanPlan:
         """Serialize plan for JSON output."""
         return {
             "projects": list(self.projects),
+            "process_check": self.process_check,
             "targets": [item.to_dict() for item in self.targets],
             "summary": summarize_targets(self.targets),
         }
@@ -238,11 +247,18 @@ def discover_clean_targets(
     all_roots = {path for path, _ in projects}
     targets: list[CleanTarget] = []
     total = len(projects)
+    pool: dict[Link, Link] = {}
 
     for index, (project_path, _project_type) in enumerate(projects, start=1):
-        targets.extend(_discover_targets_in_project(project_path, all_roots))
+        targets.extend(_discover_targets_in_project(project_path, all_roots, pool))
         if on_project_scanned is not None:
             on_project_scanned(project_path, index, total)
+
+    # 在耗时的文件遍历完成后取一次进程快照，预览和 JSON 使用相同的保护结果。
+    busy = activity(roots)
+    for target in targets:
+        if target.status == "pending" and (reason := busy.reason(Path(target.path), Path(target.project_path))):
+            target.status, target.detail = "skipped", reason
 
     # PROFILE_ORDER first (deps → cache → build), then largest reclaimable, then path.
     profile_rank = {name: index for index, name in enumerate(PROFILE_ORDER)}
@@ -255,11 +271,14 @@ def discover_clean_targets(
     )
     return CleanPlan(
         projects=[path.name for path, _ in projects],
+        process_check="visible-linux-proc" if busy.available else "unavailable",
         targets=targets,
     )
 
 
-def _discover_targets_in_project(project_path: Path, all_project_roots: set[Path]) -> list[CleanTarget]:
+def _discover_targets_in_project(
+    project_path: Path, all_project_roots: set[Path], pool: dict[Link, Link],
+) -> list[CleanTarget]:
     """Find clean targets under one project, skipping nested project roots and .git."""
     found: list[CleanTarget] = []
     # 扫描器也可能将缓存内的工程识别为独立项目，入口处再次限制范围。
@@ -293,7 +312,8 @@ def _discover_targets_in_project(project_path: Path, all_project_roots: set[Path
                 continue
             matched_names.append(name)
             target_path = current_path / name
-            size_bytes, reason, snapshot = audit(target_path)
+            usage = Usage()
+            size_bytes, reason, snapshot = audit(target_path, usage=usage, pool=pool)
             found.append(
                 CleanTarget(
                     project_name=project_path.name,
@@ -305,6 +325,7 @@ def _discover_targets_in_project(project_path: Path, all_project_roots: set[Path
                     status="skipped" if reason else "pending",
                     detail=reason,
                     snapshot=snapshot,
+                    usage=usage,
                 )
             )
 
@@ -331,6 +352,8 @@ def summarize_targets(targets: list[CleanTarget]) -> dict[str, object]:
         status_counts[item.status] = status_counts.get(item.status, 0) + 1
     return {
         "target_count": len(targets),
+        "pending_usage": estimate(t.usage for t in targets if t.status == "pending"),
+        "deleted_usage": estimate(t.usage for t in targets if t.status == "deleted"),
         "pending_bytes": sum(t.size_bytes for t in targets if t.status == "pending"),
         "pending_count": status_counts.get("pending", 0),
         "total_bytes": total_bytes,
@@ -355,6 +378,7 @@ def apply_clean_targets(
 ) -> list[CleanTarget]:
     """Delete target directories in place and update each target's status."""
     total = len(targets)
+    unlinked: Counter[tuple[int, int]] = Counter()
     for index, target in enumerate(targets, start=1):
         path = Path(target.path)
         if target.status != "pending":
@@ -373,14 +397,18 @@ def apply_clean_targets(
             target.detail = "directory is not in any clean profile"
         else:
             try:
-                _, reason, snapshot = audit(path)
+                _, reason, snapshot = audit(path, unlinked=unlinked)
+                project = Path(target.project_path)
+                if not reason and snapshot == target.snapshot:
+                    reason = activity([project]).reason(path, project)
                 if reason or not target.snapshot or snapshot != target.snapshot:
                     target.status = "skipped"
                     target.detail = reason or "预览缺失或目录已变化"
                 else:
                     shutil.rmtree(path)
+                    unlinked.update((link.device, link.inode) for link in target.usage.shared)
                     target.status = "deleted"
-                    target.detail = f"removed {target.size_human}"
+                    target.detail = f"removed {target.size_human} logical"
             except OSError as error:
                 target.status = "failed"
                 target.detail = str(error) or error.__class__.__name__
