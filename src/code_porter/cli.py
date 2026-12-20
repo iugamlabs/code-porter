@@ -829,9 +829,50 @@ def export(
         _write_manifest_json(manifest.to_dict(), manifest_output)
 
 
+def _native_mode(tool: str, path: Path, apply: bool, interactive: bool) -> None:
+    import subprocess
+    from .native_clean import native_clean
+
+    try:
+        command = native_clean(tool, path)
+        console.print(f"缓存目录 {path}", markup=False)
+        if tool == "nuget-packages":
+            console.print(f"NUGET_PACKAGES={path}", markup=False)
+        console.print(subprocess.list2cmdline(command), markup=False)
+        if tool.startswith("nuget-"):
+            console.print("将清空该目录的全部缓存，私有包或本地包可能无法恢复。", style="yellow")
+        else:
+            console.print("工具仅回收其判定可清理的内容，可能仍有保留项。")
+        if not apply:
+            console.print("仅预览命令，未执行清理。")
+            return
+        if not interactive:
+            raise typer.BadParameter("原生清理需要交互确认")
+        if typer.confirm("确认调用包管理器清理以上路径？", default=False):
+            native_clean(tool, path, execute=True)
+            console.print("原生命令执行成功。")
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+def _pick_directories(targets: list[CleanTarget]) -> list[CleanTarget]:
+    import questionary
+
+    candidates = [t for t in targets if t.status == "pending"]
+    choices = [questionary.Choice(f"{t.size_human}  {t.path}", value=i) for i, t in enumerate(candidates)]
+    if not choices:
+        return []
+    picked = _enable_escape_cancel(questionary.checkbox(
+        "选择要删除的目录（空格勾选，回车继续，Esc 取消）", choices=choices
+    )).ask()
+    return [candidates[i] for i in (picked or [])]
+
+
 @app.command("clean")
 def clean(
-    roots: list[Path] = typer.Argument(..., exists=True, readable=True, resolve_path=True),
+    roots: list[Path] = typer.Argument(..., exists=True, readable=True),
+    native: str | None = typer.Option(None, "--native", help="Only handle one cache root: uv / pnpm / nuget-http / nuget-packages"),
+    pick: bool = typer.Option(False, "--pick", help="Select individual directories interactively (none preselected)"),
     profile: list[str] = typer.Option(
         [],
         "--profile",
@@ -888,6 +929,16 @@ def clean(
     Use --apply to delete. Interactive terminals can checkbox-select profiles.
     """
     interactive = _is_interactive() and not no_interactive and not as_json
+
+    if native is not None:
+        if (len(roots) != 1 or profile or pick or yes or as_json or json_output or exclude
+                or depth is not None or sort_by or reverse):
+            raise typer.BadParameter("--native 仅接受一个缓存目录，不能混用项目筛选、JSON 或 --yes")
+        _native_mode(native, roots[0].absolute(), apply_changes, interactive)
+        return
+    roots = [root.resolve() for root in roots]
+    if pick and (not interactive or yes):
+        raise typer.BadParameter("--pick 需要交互终端且不能与 --yes 同用")
 
     raw_profiles = [item.strip().lower() for item in profile if item and item.strip()]
     unknown = sorted({item for item in raw_profiles if item not in PROFILE_CHOICES})
@@ -958,6 +1009,8 @@ def clean(
     selected_profiles: list[str]
     if raw_profiles:
         selected_profiles = sorted(normalize_profiles(raw_profiles))
+    elif pick:
+        selected_profiles = list(PROFILE_ORDER)
     elif interactive:
         picked = _prompt_clean_profiles(plan)
         if picked is None:
@@ -987,6 +1040,11 @@ def clean(
             )
         return
 
+    if pick:
+        selected_plan.targets = _pick_directories(selected_plan.targets)
+        if not selected_plan.targets:
+            console.print("未选择目录，已取消。")
+            return
     if not as_json and (raw_profiles or interactive):
         _render_clean_targets(
             selected_plan.targets,
